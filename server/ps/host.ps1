@@ -1,4 +1,4 @@
-# SOLIDWORKS Composer MCP - persistent PowerShell host
+# SOLIDWORKS Composer MCP 1.2.0 - persistent PowerShell host
 # Reads one base64(JSON) request per line on stdin, writes "@@CRMCP@@" + base64(JSON) per response on stdout.
 # Keeps the Composer COM object alive between calls. Composer does not register in the Running
 # Object Table; all COM clients (also other MCPs) share one Composer process.
@@ -9,6 +9,7 @@ $global:ApiDumpCs = $null
 $global:CrInterop = $null
 $global:CrPsRoot = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'export.ps1')
+. (Join-Path $PSScriptRoot 'document.ps1')
 
 function ConvertTo-Plain($v, [int]$depth = 0) {
   if ($null -eq $v) { return $null }
@@ -135,14 +136,19 @@ function Invoke-Request($A) {
       } catch { }
       $doc = Get-Doc; $active = $null
       if ($doc) { try { $active = [string]$doc.FileName } catch { } }
-      return [ordered]@{ ok = $true; connected = $true; version = [string]$app.Version; activeDocument = $active; documents = $docs }
+      return [ordered]@{ ok = $true; connected = $true; version = [string]$app.Version; activeDocument = $active; documents = $docs; openDialogs = @(Get-CrOpenDialogs $app) }
     }
     'open' {
       $app = Get-App $true
-      $d = $app.Open([string]$A.path)
-      if ($null -eq $d) { return [ordered]@{ ok = $false; error = 'Composer did not open the file (cancelled or failed).' } }
-      try { $null = $app.SetActiveDocument($d) } catch { }
-      return [ordered]@{ ok = $true; fileName = [string]$d.FileName }
+      return (Invoke-CrOpen $app $A)
+    }
+    'save_smg' {
+      $app = Get-App $false
+      return (Invoke-CrSaveSmg $app $A)
+    }
+    'setup_document' {
+      $app = Get-App $false
+      return (Invoke-CrSetup $app $A)
     }
     'api_reference' {
       return [ordered]@{ ok = $true; result = (Get-ApiReference) }
@@ -184,7 +190,10 @@ while ($true) {
   try {
     $A = $utf8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json
     $id = $A.id
-    $res = Invoke-Request $A
+    $watch = $null
+    if ($A.action -in @('run_script','save_smg','setup_document','status') -and (Test-App)) { $watch = Start-CrDialogWatch $global:app }
+    try { $res = Invoke-Request $A }
+    finally { if ($watch) { $seen = @($watch.Stop()); if ($seen.Count -and $res -is [Collections.IDictionary]) { $res['dialogs'] = $seen } } }
   } catch {
     $msg = $_.Exception.Message
     if ($_.InvocationInfo) { $msg += " (line $($_.InvocationInfo.ScriptLineNumber))" }

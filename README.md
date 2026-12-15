@@ -8,10 +8,12 @@ No npm dependencies: a small Node.js server speaks MCP over stdio and forwards e
 
 | Tool | What it does |
 |---|---|
-| `status` | Check the connection; with `start: true` starts a Composer window connected to the MCP. Returns version, open documents and the active one. |
-| `open` | Open a file (`.smg`, `.smgXml`, `.smgProj`, `.stp`/`.step` and other formats Composer imports). Starts Composer if needed. |
+| `status` | Check the connection; with `start: true` starts a Composer window connected to the MCP. Returns version, open documents, the active one and any open Composer dialogs. |
+| `open` | Open a file. `.smg`/`.smgXml`/`.smgProj` open directly; CAD files (`.stp`/`.step`, `.igs`, `.ipt`, `.sldprt`, ...) are imported through *File > Open*, with the file name, the import profile (STEP for `.stp`/`.step`) and the refinement slider (high) filled in. Starts Composer if needed. |
+| `save_smg` | Save the active document as `.smg` (`SaveSMG`). An imported CAD document is reopened from the `.smg`, so a later `Save()` does not try to write STEP. |
+| `setup_document` | Base settings for technical illustrations in one call: Flat Technical, orthographic camera, vertical axis, all parts white, white background and foot colour, no gradient/grid/shadows/ground. Optional camera direction (`view_dir` + `up`, or `like_view` from an orientations JSON, or an `align_camera` preset), Zoom Fit All and a new view (`view_name`). |
 | `api_reference` | The complete Composer COM API, read from its type library: `IApplication` and `IDocument` members with parameter types, and all enums. |
-| `run_script` | Run PowerShell in the persistent session, with `$app` (application) and `$doc` (active document) predefined. |
+| `run_script` | Run PowerShell in the persistent session, with `$app` (application) and `$doc` (active document) predefined. Dialogs that appear meanwhile are listed in `dialogs`; message boxes with only *OK* are acknowledged after 2.5 s, questions (Yes/No/Cancel) are left alone. |
 | `export_svg` | Export SVG files through the Technical Illustration workshop: all views (`<viewname>.svg`), one `view` or a list of `views`, with an optional workshop `profile`. Overwrites existing files. |
 | `diagnose` | COM registration, running Composer processes and connection state. |
 
@@ -26,6 +28,17 @@ $doc.Save()
 ```
 
 Enums are plain integers; methods that return a document return a wrapped object, so `$app.Open($path).FileName` works.
+
+Typical flow for a new part:
+
+```json
+{ "tool": "open", "path": "C:\\Parts\\bracket.stp" }
+{ "tool": "setup_document", "view_dir": [0.577, 0.577, -0.577], "up": [-0.408, 0.816, 0.408], "view_name": "bracket" }
+{ "tool": "save_smg" }
+{ "tool": "export_svg", "folder": "C:\\Exports", "view": "bracket" }
+```
+
+Note: a view stores camera, vertical axis and background, but not the render mode; run `setup_document` again after reopening a file.
 
 ## SVG export
 
