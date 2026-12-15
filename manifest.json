@@ -2,9 +2,9 @@
   "manifest_version": "0.2",
   "name": "composer-mcp",
   "display_name": "SOLIDWORKS Composer",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Drives SOLIDWORKS Composer on this PC through its COM API.",
-  "long_description": "Keeps a Composer window connected through one persistent PowerShell session: open files, read the full COM API, and run PowerShell scripts against Composer ($app.Open(...), $doc.RenderMode = 3, $app.RunRibbonCommand(32), ...). Exports SVG files through the Technical Illustration workshop (all views, one view or a list). Works around Composer's broken IDispatch by calling its dual interfaces through the vtable. Windows only; Composer must be registered for COM (composer.exe /regserver).",
+  "long_description": "Keeps a Composer window connected through one persistent PowerShell session: open .smg files and import CAD files (STEP with import profile and high refinement, through File > Open), apply base settings for technical illustrations and a camera direction in one call, save as .smg, read the full COM API, and run PowerShell scripts against Composer ($app.Open(...), $doc.RenderMode = 3, $app.RunRibbonCommand(32), ...); open dialogs are reported and OK-only messages acknowledged. Exports SVG files through the Technical Illustration workshop (all views, one view or a list). Works around Composer's broken IDispatch by calling its dual interfaces through the vtable. Windows only; Composer must be registered for COM (composer.exe /regserver).",
   "author": {
     "name": "Haarie",
     "url": "https://github.com/Haarie"
@@ -27,6 +27,14 @@
     {
       "name": "open",
       "description": "Open a file in Composer"
+    },
+    {
+      "name": "save_smg",
+      "description": "Save the active document as .smg"
+    },
+    {
+      "name": "setup_document",
+      "description": "Apply base settings and camera"
     },
     {
       "name": "api_reference",

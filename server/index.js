@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
-  SOLIDWORKS Composer MCP server (v1.1.1)
+  SOLIDWORKS Composer MCP server (v1.2.0)
   - No npm dependencies: speaks MCP (JSON-RPC 2.0, newline-delimited) over stdio itself.
   - Drives SOLIDWORKS Composer on Windows through COM (ProgID DSComposer.Application) via one
     persistent PowerShell process (keeps the COM connection, and so the Composer window, alive).
@@ -9,7 +9,7 @@
 const path = require('path');
 const { spawn } = require('child_process');
 
-const SERVER_INFO = { name: 'composer-mcp', version: '1.1.1' };
+const SERVER_INFO = { name: 'composer-mcp', version: '1.2.0' };
 const HOST_PS = path.join(__dirname, 'ps', 'host.ps1');
 const TIMEOUT_MS = 15 * 60 * 1000;
 const MARK = '@@CRMCP@@';
@@ -80,7 +80,7 @@ const TOOLS = [
   {
     name: 'status',
     description: 'Check or start the connection with SOLIDWORKS Composer. With start=true the MCP opens its own Composer window and keeps it connected; ' +
-      'a Composer started by hand cannot be reached. Returns version, open documents and the active one.',
+      'a Composer started by hand cannot be reached. Returns version, open documents, the active one and any open Composer dialogs (title | text | buttons).',
     inputSchema: {
       type: 'object',
       properties: { start: { type: 'boolean', description: 'Open a connected Composer window if none is connected. Default false.' } }
@@ -88,11 +88,49 @@ const TOOLS = [
   },
   {
     name: 'open',
-    description: 'Open a file (.smg, .smgXml, .smgProj, .stp/.step and other formats Composer imports) in the connected Composer. Starts Composer if needed.',
+    description: 'Open a file in the connected Composer (starts Composer if needed). .smg/.smgXml/.smgProj open directly. CAD files (.stp/.step, .igs, .ipt, .sldprt, ...) ' +
+      'are imported through File > Open, because the COM Open() refuses them: the MCP fills in the file name, the import profile (STEP for .stp/.step) and puts Refinement on high quality. ' +
+      'An imported CAD document is still named .stp: run setup_document, then save_smg (a plain Save() would try to write STEP and Composer shows "Not a supported format").',
     inputSchema: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Absolute Windows path of the file.' } },
+      properties: {
+        path: { type: 'string', description: 'Absolute Windows path of the file.' },
+        import_profile: { type: 'string', description: 'Import profile name in the Open dialog. Default "STEP" for .stp/.step, otherwise the current one.' },
+        refinement: { type: 'string', enum: ['high', 'keep'], description: 'Refinement slider: high (default) or keep the current setting.' }
+      },
       required: ['path']
+    }
+  },
+  {
+    name: 'save_smg',
+    description: 'Save the active document as .smg (SaveSMG). Default: same folder and name as the current file with .smg. ' +
+      'An imported CAD document (.stp, ...) is closed and reopened from the .smg, so later saves and exports use the .smg.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute .smg path. Default: current file name with .smg.' },
+        reopen: { type: 'boolean', description: 'Reopen an imported CAD document from the .smg. Default true.' }
+      }
+    }
+  },
+  {
+    name: 'setup_document',
+    description: 'Apply base settings for technical illustrations to the active document in one call: render mode Flat Technical, orthographic camera, vertical axis (default Y+), ' +
+      'all parts white, white background and foot colour, no gradient, ground grid, ground shadows or ground (environment). ' +
+      'Optionally set the camera: view_dir = direction from target to eye plus up vector, or like_view = copy them from a view in an orientations JSON ' +
+      '({"views":[{"view":name, "view_dir":[x,y,z], "up":[x,y,z]}]}), or align_camera = CrRibbonCommand number (30-33 = the 3/4 presets). Ends with Zoom Fit All; view_name also creates a view (it stores camera, vertical axis and background; the render mode is not kept in a view, so run setup_document again after reopening).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vertical_axis: { type: 'string', enum: ['X', 'Y', 'Z'], description: 'Vertical axis. Default Y (Inventor models).' },
+        white: { type: 'boolean', description: 'Make all parts white (255,255,255). Default true.' },
+        view_dir: { type: 'array', items: { type: 'number' }, description: 'Direction from target to eye [x,y,z], e.g. [0.577,0.577,-0.577].' },
+        up: { type: 'array', items: { type: 'number' }, description: 'Up vector [x,y,z]; made perpendicular to view_dir. Default [0,1,0].' },
+        like_view: { type: 'string', description: 'Copy view_dir and up from this view in orientations_file.' },
+        orientations_file: { type: 'string', description: 'JSON with the orientations, e.g. C:\\Projects\\orientations.json.' },
+        align_camera: { type: 'number', description: 'CrRibbonCommand to run instead, e.g. 32 = 3/4 X- Y- Z+.' },
+        view_name: { type: 'string', description: 'Create a view with this name afterwards (the export file name).' }
+      }
     }
   },
   {
@@ -104,6 +142,7 @@ const TOOLS = [
   {
     name: 'run_script',
     description: 'Run PowerShell code in the persistent session. Predefined: $app (connected DSComposer.Application or $null) and $doc (active document or $null). ' +
+      'Dialogs Composer opens during the script are reported in "dialogs"; message boxes with only OK are acknowledged after 2.5 s, others (Yes/No/Cancel) are left for the user. ' +
       'Variables you set with $global: persist between calls. Output is returned as JSON; COM objects come back as "[COM object]". ' +
       'Enums are plain integers, e.g. $doc.RenderMode = 3 (Flat Technical), $app.RunRibbonCommand(32) (3/4 X- Y- Z+).',
     inputSchema: {
@@ -142,7 +181,15 @@ async function callTool(name, args, runner) {
   if (name === 'status') return runInComposer({ action: 'status', start: !!args.start }, runner);
   if (name === 'open') {
     if (!args.path || typeof args.path !== 'string') throw new Error('path is required');
-    return runInComposer({ action: 'open', path: args.path }, runner);
+    return runInComposer({ action: 'open', path: args.path, import_profile: (typeof args.import_profile === 'string') ? args.import_profile : null,
+      refinement: args.refinement || null }, runner);
+  }
+  if (name === 'save_smg') return runInComposer({ action: 'save_smg', path: args.path || null, reopen: args.reopen === false ? false : true }, runner);
+  if (name === 'setup_document') {
+    return runInComposer({ action: 'setup_document', vertical_axis: args.vertical_axis || null, white: args.white === false ? false : true,
+      view_dir: Array.isArray(args.view_dir) ? args.view_dir : null, up: Array.isArray(args.up) ? args.up : null,
+      like_view: args.like_view || null, orientations_file: args.orientations_file || null,
+      align_camera: (typeof args.align_camera === 'number') ? args.align_camera : null, view_name: args.view_name || null }, runner);
   }
   if (name === 'api_reference') return runInComposer({ action: 'api_reference' }, runner);
   if (name === 'diagnose') return runInComposer({ action: 'diagnose' }, runner);
@@ -174,7 +221,7 @@ function createServer(options) {
           protocolVersion: (params && params.protocolVersion) || '2025-06-18',
           capabilities: { tools: { listChanged: false } },
           serverInfo: SERVER_INFO,
-          instructions: 'Controls SOLIDWORKS Composer on this Windows PC through its COM API. Start with status (start=true), then open; read api_reference before run_script. For SVG output use export_svg.'
+          instructions: 'Controls SOLIDWORKS Composer on this Windows PC through its COM API. Start with status (start=true), then open (CAD files are imported via File > Open). For a new part: open the STEP, setup_document (base settings + camera + view_name), save_smg, export_svg. Read api_reference before run_script.'
         });
       case 'ping':
         return reply({});
