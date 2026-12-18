@@ -1,4 +1,4 @@
-# SOLIDWORKS Composer MCP 1.2.0 - persistent PowerShell host
+# SOLIDWORKS Composer MCP 1.2.1 - persistent PowerShell host
 # Reads one base64(JSON) request per line on stdin, writes "@@CRMCP@@" + base64(JSON) per response on stdout.
 # Keeps the Composer COM object alive between calls. Composer does not register in the Running
 # Object Table; all COM clients (also other MCPs) share one Composer process.
@@ -99,6 +99,24 @@ function Test-App {
   catch { $global:app = $null; return $false }
 }
 
+# Composer 2027 (7.14) starts hidden when created through COM and may reset Visible while its
+# main window is still being built. Keep setting Visible until it sticks, then show the window.
+function global:Show-ComposerWindow {
+  if (-not ('CrW.Win32' -as [type])) {
+    Add-Type -Namespace CrW -Name Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);'
+  }
+  if ($null -eq $global:app) { return }
+  $ok = $false
+  for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+    try { if (-not $global:app.Visible) { $global:app.Visible = $true }; $ok = [bool]$global:app.Visible } catch { }
+    if (-not $ok) { Start-Sleep -Milliseconds 500 }
+  }
+  foreach ($p in @(Get-Process composer -ErrorAction SilentlyContinue)) {
+    $h = $p.MainWindowHandle
+    if ($h -ne [IntPtr]::Zero -and -not [CrW.Win32]::IsWindowVisible($h)) { [void][CrW.Win32]::ShowWindow($h, 5); [void][CrW.Win32]::SetForegroundWindow($h) }
+  }
+}
+
 function Get-App([bool]$start) {
   if (Test-App) { return $global:app }
   if (-not $start) {
@@ -107,7 +125,7 @@ function Get-App([bool]$start) {
   $ci = Initialize-CrInterop
   $raw = New-Object -ComObject DSComposer.Application
   $global:app = New-CrWrapper $raw $ci.App
-  try { $global:app.Visible = $true } catch { }
+  Show-ComposerWindow
   return $global:app
 }
 
@@ -140,11 +158,15 @@ function Invoke-Request($A) {
     }
     'open' {
       $app = Get-App $true
-      return (Invoke-CrOpen $app $A)
+      $r = Invoke-CrOpen $app $A
+      Show-ComposerWindow
+      return $r
     }
     'save_smg' {
       $app = Get-App $false
-      return (Invoke-CrSaveSmg $app $A)
+      $r = Invoke-CrSaveSmg $app $A
+      Show-ComposerWindow
+      return $r
     }
     'setup_document' {
       $app = Get-App $false
