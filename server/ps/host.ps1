@@ -1,4 +1,4 @@
-# SOLIDWORKS Composer MCP 1.2.1 - persistent PowerShell host
+# SOLIDWORKS Composer MCP 1.3.0 - persistent PowerShell host
 # Reads one base64(JSON) request per line on stdin, writes "@@CRMCP@@" + base64(JSON) per response on stdout.
 # Keeps the Composer COM object alive between calls. Composer does not register in the Running
 # Object Table; all COM clients (also other MCPs) share one Composer process.
@@ -10,6 +10,7 @@ $global:CrInterop = $null
 $global:CrPsRoot = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'export.ps1')
 . (Join-Path $PSScriptRoot 'document.ps1')
+. (Join-Path $PSScriptRoot 'views.ps1')
 
 function ConvertTo-Plain($v, [int]$depth = 0) {
   if ($null -eq $v) { return $null }
@@ -182,6 +183,10 @@ function Invoke-Request($A) {
       $out = & $sb
       return [ordered]@{ ok = $true; result = (ConvertTo-Plain $out) }
     }
+    { $_ -in @('list_views','goto_view','create_view','update_view','rename_view','delete_view') } {
+      $app = Get-App $false
+      return (Invoke-CrViews $app $A)
+    }
     'export_svg' {
       $app = Get-App $false
       return (Invoke-CrSvgExport $app $A)
@@ -213,7 +218,7 @@ while ($true) {
     $A = $utf8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json
     $id = $A.id
     $watch = $null
-    if ($A.action -in @('run_script','save_smg','setup_document','status') -and (Test-App)) { $watch = Start-CrDialogWatch $global:app }
+    if ($A.action -in @('run_script','save_smg','setup_document','status','list_views','goto_view','create_view','update_view','rename_view','delete_view') -and (Test-App)) { $watch = Start-CrDialogWatch $global:app }
     try { $res = Invoke-Request $A }
     finally { if ($watch) { $seen = @($watch.Stop()); if ($seen.Count -and $res -is [Collections.IDictionary]) { $res['dialogs'] = $seen } } }
   } catch {

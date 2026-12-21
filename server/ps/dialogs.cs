@@ -1,5 +1,5 @@
 using System; using System.Text; using System.Threading; using System.Collections.Generic; using System.Runtime.InteropServices;
-// SOLIDWORKS Composer MCP 1.2.0 - dialog helpers that run on their own thread, so they keep working while a
+// SOLIDWORKS Composer MCP 1.3.0 - dialog helpers that run on their own thread, so they keep working while a
 // COM call (RunRibbonCommand, Save, ...) is blocked by a modal Composer dialog.
 public static class CrDlg {
   public delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -46,12 +46,36 @@ public static class CrDlg {
   }
   public static uint ProcessOf(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
   public static void Press(IntPtr d, int id) { IntPtr b = GetDlgItem(d, id); if (b != IntPtr.Zero) PostMessage(b, 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+  // Button of a dialog by its caption (without "&"), case-insensitive; IntPtr.Zero if absent.
+  public static IntPtr ButtonByText(IntPtr d, string caption) {
+    foreach (var c in Children(d)) {
+      if (Class(c) != "Button" || !IsWindowVisible(c)) continue;
+      if (string.Equals(Text(c).Replace("&", "").Trim(), caption, StringComparison.OrdinalIgnoreCase)) return c;
+    }
+    return IntPtr.Zero;
+  }
+  // "The current view (...) has changed. Do you want to update it ... or save your changes in a new view?"
+  // (Update / Save / Don't Save). Returns the Don't Save button when d is that question.
+  public static IntPtr ViewChangedDontSave(IntPtr d) {
+    bool q = false;
+    foreach (var c in Children(d)) {
+      if (Class(c) == "Static" && Text(c).IndexOf("The current view", StringComparison.OrdinalIgnoreCase) >= 0
+          && Text(c).IndexOf("has changed", StringComparison.OrdinalIgnoreCase) >= 0) { q = true; break; }
+    }
+    if (!q) return IntPtr.Zero;
+    IntPtr b = ButtonByText(d, "Don't Save");
+    if (b == IntPtr.Zero) b = ButtonByText(d, "Don\u2019t Save");
+    return b;
+  }
 }
 
 // Watches a process for dialogs while a script runs. Records every dialog it sees; acknowledges
 // OK-only message boxes after a delay. Never touches dialogs with Yes/No/Cancel.
+// Answers "The current view has changed" (Update / Save / Don't Save) with Don't Save, so an MCP
+// call never overwrites a view or adds a "View N".
 public class CrDialogWatcher {
   uint pid; int autoOkMs; Thread th; volatile bool stop;
+  public bool AnswerViewChanged = true;
   public List<string> Seen = new List<string>();
   Dictionary<IntPtr, DateTime> first = new Dictionary<IntPtr, DateTime>();
   public static CrDialogWatcher Start(uint pid, int autoOkMs) {
@@ -63,7 +87,16 @@ public class CrDialogWatcher {
     while (!stop) {
       try {
         foreach (var d in CrDlg.Dialogs(pid)) {
-          if (!first.ContainsKey(d)) { first[d] = DateTime.Now; lock (Seen) Seen.Add(CrDlg.Describe(d)); }
+          if (!first.ContainsKey(d)) {
+            first[d] = DateTime.Now; lock (Seen) Seen.Add(CrDlg.Describe(d));
+            IntPtr ds = AnswerViewChanged ? CrDlg.ViewChangedDontSave(d) : IntPtr.Zero;
+            if (ds != IntPtr.Zero) {
+              Thread.Sleep(300);
+              CrDlg.PostMessage(ds, 0x00F5, IntPtr.Zero, IntPtr.Zero);                // BM_CLICK
+              lock (Seen) Seen.Add("  -> Don't Save pressed (view left unchanged)");
+              first[d] = DateTime.MinValue;
+            }
+          }
           else if (first[d] != DateTime.MinValue && autoOkMs >= 0 && (DateTime.Now - first[d]).TotalMilliseconds >= autoOkMs && CrDlg.IsOkOnly(d)) {
             lock (Seen) Seen.Add("  -> OK pressed");
             CrDlg.Press(d, 1); first[d] = DateTime.MinValue;

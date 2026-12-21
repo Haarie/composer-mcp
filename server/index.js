@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
-  SOLIDWORKS Composer MCP server (v1.2.1)
+  SOLIDWORKS Composer MCP server (v1.3.0)
   - No npm dependencies: speaks MCP (JSON-RPC 2.0, newline-delimited) over stdio itself.
   - Drives SOLIDWORKS Composer on Windows through COM (ProgID DSComposer.Application) via one
     persistent PowerShell process (keeps the COM connection, and so the Composer window, alive).
@@ -9,7 +9,7 @@
 const path = require('path');
 const { spawn } = require('child_process');
 
-const SERVER_INFO = { name: 'composer-mcp', version: '1.2.1' };
+const SERVER_INFO = { name: 'composer-mcp', version: '1.3.0' };
 const HOST_PS = path.join(__dirname, 'ps', 'host.ps1');
 const TIMEOUT_MS = 15 * 60 * 1000;
 const MARK = '@@CRMCP@@';
@@ -142,7 +142,7 @@ const TOOLS = [
   {
     name: 'run_script',
     description: 'Run PowerShell code in the persistent session. Predefined: $app (connected DSComposer.Application or $null) and $doc (active document or $null). ' +
-      'Dialogs Composer opens during the script are reported in "dialogs"; message boxes with only OK are acknowledged after 2.5 s, others (Yes/No/Cancel) are left for the user. ' +
+      'Dialogs Composer opens during the script are reported in "dialogs"; message boxes with only OK are acknowledged after 2.5 s, "The current view has changed" (Update/Save/Don\'t Save) is answered with Don\'t Save, others (Yes/No/Cancel) are left for the user. ' +
       'Variables you set with $global: persist between calls. Output is returned as JSON; COM objects come back as "[COM object]". ' +
       'Enums are plain integers, e.g. $doc.RenderMode = 3 (Flat Technical), $app.RunRibbonCommand(32) (3/4 X- Y- Z+).',
     inputSchema: {
@@ -168,6 +168,50 @@ const TOOLS = [
       },
       required: ['folder']
     }
+  },
+  {
+    name: 'list_views',
+    description: 'List the views of the active document in Views-pane order: index (0-based, as CreateView positions), name and ident. Optional filter = regex on the name.',
+    inputSchema: { type: 'object', properties: { filter: { type: 'string', description: 'Regular expression on the view name, e.g. "^04".' } } }
+  },
+  {
+    name: 'goto_view',
+    description: 'Go to a view by name and put the render mode back on Flat Technical (a view does not store it). "The current view has changed" is answered with Don\'t Save.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, flat_technical: { type: 'boolean', description: 'Set Flat Technical afterwards. Default true.' } }, required: ['name'] }
+  },
+  {
+    name: 'create_view',
+    description: 'Create a new view without touching existing ones: optionally start from an existing view (visibility, colours, positions), set the camera (direction = front/back/left/right/top/bottom, or view_dir + up), Zoom Fit All, Flat Technical, and insert it after a named view. ' +
+      'Refuses a name that already exists. "The current view has changed" dialogs are answered with Don\'t Save, so the start view stays as it was. Save the document afterwards (run_script $doc.Save()).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'New view name (= SVG file name).' },
+        from_view: { type: 'string', description: 'Go to this view first and copy its state.' },
+        direction: { type: 'string', enum: ['front', 'back', 'left', 'right', 'top', 'bottom'], description: 'Orthographic camera along a world axis with Y up: front = looking from +Z, back = from -Z, right = from +X, left = from -X.' },
+        view_dir: { type: 'array', items: { type: 'number' }, description: 'Direction from target to eye [x,y,z]; overrides direction.' },
+        up: { type: 'array', items: { type: 'number' }, description: 'Up vector; default [0,1,0].' },
+        zoom_fit: { type: 'boolean', description: 'Zoom Fit All before creating. Default true.' },
+        after: { type: 'string', description: 'Insert directly after this view.' },
+        position: { type: 'number', description: '0-based position instead of after. Default 0.' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'update_view',
+    description: 'Store the current camera, visibility and properties in an existing view (Update View). Only for a view you mean to change.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
+  },
+  {
+    name: 'rename_view',
+    description: 'Rename a view (refuses a name that already exists).',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, new_name: { type: 'string' } }, required: ['name', 'new_name'] }
+  },
+  {
+    name: 'delete_view',
+    description: 'Delete a view by name. Not undoable through the API: keep a backup of the .smg first.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
   },
   {
     name: 'diagnose',
@@ -198,6 +242,18 @@ async function callTool(name, args, runner) {
     return runInComposer({ action: 'export_svg', folder: args.folder, profile: args.profile || null, view: args.view || null,
       views: Array.isArray(args.views) && args.views.length ? args.views : null, timeout_s: args.timeout_s || null }, runner);
   }
+  const viewActions = ['list_views', 'goto_view', 'create_view', 'update_view', 'rename_view', 'delete_view'];
+  if (viewActions.includes(name)) {
+    const need = { goto_view: ['name'], create_view: ['name'], update_view: ['name'], rename_view: ['name', 'new_name'], delete_view: ['name'] }[name] || [];
+    for (const k of need) if (!args[k] || typeof args[k] !== 'string') throw new Error(k + ' is required');
+    const a = { action: name };
+    for (const k of ['name', 'new_name', 'filter', 'from_view', 'direction', 'after']) if (typeof args[k] === 'string' && args[k]) a[k] = args[k];
+    for (const k of ['view_dir', 'up']) if (Array.isArray(args[k])) a[k] = args[k];
+    if (typeof args.position === 'number') a.position = args.position;
+    if (args.zoom_fit === false) a.zoom_fit = false;
+    if (args.flat_technical === false) a.flat_technical = false;
+    return runInComposer(a, runner);
+  }
   if (name === 'run_script') {
     if (!args.code || typeof args.code !== 'string') throw new Error('code is required');
     return runInComposer({ action: 'run_script', code: args.code }, runner);
@@ -221,7 +277,7 @@ function createServer(options) {
           protocolVersion: (params && params.protocolVersion) || '2025-06-18',
           capabilities: { tools: { listChanged: false } },
           serverInfo: SERVER_INFO,
-          instructions: 'Controls SOLIDWORKS Composer on this Windows PC through its COM API. Start with status (start=true), then open (CAD files are imported via File > Open). For a new part: open the STEP, setup_document (base settings + camera + view_name), save_smg, export_svg. Read api_reference before run_script.'
+          instructions: 'Controls SOLIDWORKS Composer on this Windows PC through its COM API. Start with status (start=true), then open (CAD files are imported via File > Open). For a new part: open the STEP, setup_document (base settings + camera + view_name), save_smg, export_svg. Use list_views/create_view/goto_view/update_view for views (they answer \"view has changed\" with Don\'t Save). Read api_reference before run_script.'
         });
       case 'ping':
         return reply({});

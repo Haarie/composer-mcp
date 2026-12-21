@@ -13,8 +13,13 @@ No npm dependencies: a small Node.js server speaks MCP over stdio and forwards e
 | `save_smg` | Save the active document as `.smg` (`SaveSMG`). An imported CAD document is reopened from the `.smg`, so a later `Save()` does not try to write STEP. |
 | `setup_document` | Base settings for technical illustrations in one call: Flat Technical, orthographic camera, vertical axis, all parts white, white background and foot colour, no gradient/grid/shadows/ground. Optional camera direction (`view_dir` + `up`, or `like_view` from an orientations JSON, or an `align_camera` preset), Zoom Fit All and a new view (`view_name`). |
 | `api_reference` | The complete Composer COM API, read from its type library: `IApplication` and `IDocument` members with parameter types, and all enums. |
-| `run_script` | Run PowerShell in the persistent session, with `$app` (application) and `$doc` (active document) predefined. Dialogs that appear meanwhile are listed in `dialogs`; message boxes with only *OK* are acknowledged after 2.5 s, questions (Yes/No/Cancel) are left alone. |
+| `run_script` | Run PowerShell in the persistent session, with `$app` (application) and `$doc` (active document) predefined. Dialogs that appear meanwhile are listed in `dialogs`; message boxes with only *OK* are acknowledged after 2.5 s, *The current view has changed* (Update / Save / Don't Save) is answered with *Don't Save*, other questions (Yes/No/Cancel) are left alone. |
 | `export_svg` | Export SVG files through the Technical Illustration workshop: all views (`<viewname>.svg`), one `view` or a list of `views`, with an optional workshop `profile`. Overwrites existing files. |
+| `list_views` | The views of the active document in Views-pane order: index (0-based, as `CreateView` positions), name and ident. Optional `filter` (regex on the name). |
+| `goto_view` | Go to a view by name and set Flat Technical again (a view does not store the render mode). |
+| `create_view` | Create a new view without touching existing ones: optionally start `from_view`, set the camera (`direction` front/back/left/right/top/bottom, or `view_dir` + `up`), Zoom Fit All, and insert it `after` a named view. Refuses an existing name. |
+| `update_view` | Store the current camera, visibility and properties in an existing view. |
+| `rename_view` / `delete_view` | Rename or delete a view by name. |
 | `diagnose` | COM registration, running Composer processes and connection state. |
 
 Example `run_script` code:
@@ -63,7 +68,7 @@ Composer registers as `DSComposer.Application`, but its `IDispatch` does not res
 
 ## Installation
 
-**Claude Desktop:** download the `.mcpb` file from the [Releases](../../releases) page and open it, or install it under Settings → Extensions.
+**Claude Desktop:** download the `.mcpb` file from the [Releases](../../releases) page, then in Claude go to Settings → Developer → Extensions → *Install Extension*, choose the `.mcpb` file and install it.
 
 **Build the `.mcpb` yourself:** zip `manifest.json` and the `server` folder (with the zip root at this folder) and rename the zip to `composer-mcp.mcpb`.
 
@@ -78,6 +83,8 @@ Composer registers as `DSComposer.Application`, but its `IDispatch` does not res
 ```
 
 ## Notes
+
+- Composer asks *The current view has changed ... update it or save your changes in a new view?* when a view is opened or the document saved after the camera or render mode changed. During MCP calls this is answered with *Don't Save*, so no view is overwritten and no *View N* is added; your own work in Composer is not affected.
 
 - Composer does not register in the Running Object Table, so a Composer you started by hand cannot be reached. Use `status` with `start: true`, then `open`.
 - All COM clients share one Composer process. Two MCP sessions (or this MCP and another tool) connected at the same time control the same window and the same active document.
