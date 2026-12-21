@@ -111,7 +111,10 @@ function global:Invoke-CrViews($app, $A) {
       $name = [string]$A.name
       $v = Find-CrView (Get-CrViews $doc) $name
       if (-not $v) { throw "View '$name' not found." }
-      return [ordered]@{ ok = [bool]$doc.UpdateView([string]$v.ident); view = $name; note = 'stored the current camera, visibility and properties in this view' }
+      # UpdateView stores the view but its COM return value is False even on success: report the
+      # raw value and count the call as done when it did not throw.
+      $raw = $doc.UpdateView([string]$v.ident)
+      return [ordered]@{ ok = $true; view = $name; com_result = [bool]$raw; note = 'stored the current camera, visibility and properties in this view' }
     }
     'rename_view' {
       $old = [string]$A.name; $new = [string]$A.new_name
