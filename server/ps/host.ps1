@@ -218,7 +218,7 @@ while ($true) {
     $A = $utf8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json
     $id = $A.id
     $watch = $null
-    if ($A.action -in @('run_script','save_smg','setup_document','status','list_views','goto_view','create_view','update_view','rename_view','delete_view') -and (Test-App)) { $watch = Start-CrDialogWatch $global:app }
+    if ($A.action -in @('run_script','save_smg','setup_document','status','list_views','goto_view','create_view','update_view','rename_view','delete_view','export_svg') -and (Test-App)) { $watch = Start-CrDialogWatch $global:app }
     try { $res = Invoke-Request $A }
     finally { if ($watch) { $seen = @($watch.Stop()); if ($seen.Count -and $res -is [Collections.IDictionary]) { $res['dialogs'] = $seen } } }
   } catch {
