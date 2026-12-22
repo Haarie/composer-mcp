@@ -14,7 +14,7 @@ No npm dependencies: a small Node.js server speaks MCP over stdio and forwards e
 | `setup_document` | Base settings for technical illustrations in one call: Flat Technical, orthographic camera, vertical axis, all parts white, white background and foot colour, no gradient/grid/shadows/ground. Optional camera direction (`view_dir` + `up`, or `like_view` from an orientations JSON, or an `align_camera` preset), Zoom Fit All and a new view (`view_name`). |
 | `api_reference` | The complete Composer COM API, read from its type library: `IApplication` and `IDocument` members with parameter types, and all enums. |
 | `run_script` | Run PowerShell in the persistent session, with `$app` (application) and `$doc` (active document) predefined. Dialogs that appear meanwhile are listed in `dialogs`; message boxes with only *OK* are acknowledged after 2.5 s, *The current view has changed* (Update / Save / Don't Save) is answered with *Don't Save*, other questions (Yes/No/Cancel) are left alone. |
-| `export_svg` | Export SVG files through the Technical Illustration workshop: all views (`<viewname>.svg`), one `view` or a list of `views`, with an optional workshop `profile`. Overwrites existing files. |
+| `export_svg` | Export SVG files through the Technical Illustration workshop: all views (`<viewname>.svg`), one `view` or a list of `views`, with an optional workshop `profile`. Existing files are replaced only after the export has finished. |
 | `list_views` | The views of the active document in Views-pane order: index (0-based, as `CreateView` positions), name and ident. Optional `filter` (regex on the name). |
 | `goto_view` | Go to a view by name and set Flat Technical again (a view does not store the render mode). |
 | `create_view` | Create a new view without touching existing ones: optionally start `from_view`, set the camera (`direction` front/back/left/right/top/bottom, or `view_dir` + `up`), Zoom Fit All, and insert it `after` a named view. Refuses an existing name. |
@@ -47,7 +47,7 @@ Note: a view stores camera, vertical axis and background, but not the render mod
 
 ## SVG export
 
-Composer's COM API can save raster images (`SaveImage`, `SaveImageUsingProfile` with `.png`/`.jpg`) but has no call for vector output: `SaveImageUsingProfile` with a `.svg` path returns `False`. `export_svg` therefore drives the Technical Illustration workshop itself with Win32 messages: it opens the workshop, selects the profile in the profile list, ticks *Multiple > Views* (or unticks it for a single view), presses the workshop's *Save As...* toolbar button, fills in the save dialog, confirms overwrite prompts and waits until the files are written. It does not move the mouse or need keyboard focus.
+Composer's COM API can save raster images (`SaveImage`, `SaveImageUsingProfile` with `.png`/`.jpg`) but has no call for vector output: `SaveImageUsingProfile` with a `.svg` path returns `False`. `export_svg` therefore drives the Technical Illustration workshop itself with Win32 messages: it opens the workshop, selects the profile in the profile list, ticks *Multiple > Views* (or unticks it for a single view), presses the workshop's *Save As...* toolbar button, fills in the save dialog with a new, empty staging folder (under `%USERPROFILE%\.composer-export`, so Windows never asks to overwrite) and waits until the files are complete. Only then are they swapped into the requested folder; if the export fails, existing files stay as they were. It does not move the mouse or need keyboard focus.
 
 ```json
 { "folder": "C:\\Exports\\Steps", "profile": "Default" }
@@ -89,6 +89,10 @@ Composer registers as `DSComposer.Application`, but its `IDispatch` does not res
 - Composer does not register in the Running Object Table, so a Composer you started by hand cannot be reached. Use `status` with `start: true`, then `open`.
 - All COM clients share one Composer process. Two MCP sessions (or this MCP and another tool) connected at the same time control the same window and the same active document.
 - Calls run one at a time; a call times out after 15 minutes, which restarts the PowerShell host.
+
+## Tests
+
+`test/export.tests.ps1` tests the SVG export against a simulated Composer window (no Composer needed): `powershell -NoProfile -ExecutionPolicy Bypass -File test\export.tests.ps1`
 
 ## License
 

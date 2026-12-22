@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
-  SOLIDWORKS Composer MCP server (v1.3.1)
+  SOLIDWORKS Composer MCP server (v1.3.2)
   - No npm dependencies: speaks MCP (JSON-RPC 2.0, newline-delimited) over stdio itself.
   - Drives SOLIDWORKS Composer on Windows through COM (ProgID DSComposer.Application) via one
     persistent PowerShell process (keeps the COM connection, and so the Composer window, alive).
@@ -9,7 +9,7 @@
 const path = require('path');
 const { spawn } = require('child_process');
 
-const SERVER_INFO = { name: 'composer-mcp', version: '1.3.1' };
+const SERVER_INFO = { name: 'composer-mcp', version: '1.3.2' };
 const HOST_PS = path.join(__dirname, 'ps', 'host.ps1');
 const TIMEOUT_MS = 15 * 60 * 1000;
 const MARK = '@@CRMCP@@';
@@ -156,7 +156,7 @@ const TOOLS = [
     description: 'Export SVG files through the Technical Illustration workshop (the COM API itself cannot write vector files). ' +
       'Uses the Technical Illustration profile you name (prefix match), or the one currently selected. ' +
       'Default: every view of the active document as <viewname>.svg (Multiple > Views). Give view for one view, or views for a list. ' +
-      'Existing files with the same name are overwritten. Composer must have been started by this MCP (status start=true / open).',
+      'Existing files with the same name are replaced only after the export has finished; if it fails they stay as they were. Composer must have been started by this MCP (status start=true / open).',
     inputSchema: {
       type: 'object',
       properties: {
