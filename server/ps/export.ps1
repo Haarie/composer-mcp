@@ -85,6 +85,50 @@ function global:Wait-ProcessDialog([uint32]$cpid, [string]$titleLike, [int]$seco
   return [IntPtr]::Zero
 }
 
+# Composer always writes to a new, empty staging folder, so Windows never asks "Confirm Save As ... already
+# exists". Only finished files go to the requested folder, so a failed export never costs an existing file.
+# Not in AppData: folders made there by a packaged app (Claude) can be invisible to Composer.
+$global:ExportStagingRoot = Join-Path $env:USERPROFILE '.composer-export'
+
+function global:New-CrExportStaging {
+  $null = [IO.Directory]::CreateDirectory($global:ExportStagingRoot)
+  # Composer can keep its last save folder in use, so clean up empty leftovers later (Delete refuses non-empty ones).
+  foreach ($d in [IO.Directory]::GetDirectories($global:ExportStagingRoot)) {
+    if ([IO.Directory]::GetLastWriteTime($d) -lt (Get-Date).AddDays(-1)) { try { [IO.Directory]::Delete($d) } catch { } }
+  }
+  $dir = Join-Path $global:ExportStagingRoot ([guid]::NewGuid().ToString('N'))
+  $null = [IO.Directory]::CreateDirectory($dir)
+  return $dir
+}
+
+# True when the file ends with </svg>, so Composer has finished writing it.
+function global:Test-CrSvgComplete([string]$path) {
+  try {
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try {
+      $n = [int][Math]::Min(64, $fs.Length); $buf = New-Object byte[] $n
+      $null = $fs.Seek(-$n, 'End'); $null = $fs.Read($buf, 0, $n)
+    } finally { $fs.Dispose() }
+    return [Text.Encoding]::ASCII.GetString($buf).TrimEnd().EndsWith('</svg>')
+  } catch { return $false }
+}
+
+# Copies the file next to its destination and then swaps it in, in one step: the destination is always
+# either the complete old file or the complete new one. Retries while another program has it open.
+function global:Publish-CrFile([string]$source, [string]$dest) {
+  $tmp = $dest + '.' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.tmp'
+  try {
+    [IO.File]::Copy($source, $tmp)
+    for ($i = 1; ; $i++) {
+      try {
+        if ([IO.File]::Exists($dest)) { [IO.File]::Replace($tmp, $dest, [NullString]::Value, $true) } else { [IO.File]::Move($tmp, $dest) }
+        break
+      } catch { if ($i -ge 5) { throw }; Start-Sleep -Milliseconds 400 }
+    }
+  } finally { if ([IO.File]::Exists($tmp)) { try { [IO.File]::Delete($tmp) } catch { } } }
+  try { [IO.File]::Delete($source) } catch { }
+}
+
 function global:Invoke-CrSvgExport($app, $A) {
   Initialize-CrUi
   if ($A.views) {
@@ -123,35 +167,48 @@ function global:Invoke-CrSvgExport($app, $A) {
   if ($dlg -eq [IntPtr]::Zero) { throw 'The save dialog did not appear.' }
 
   $name = if ($mode -eq 'view') { ([string]$A.view) + '.svg' } else { 'views.svg' }
-  $target = Join-Path $folder $name
+  $staging = New-CrExportStaging
+  $target = Join-Path $staging $name
   $edit = [CrUi]::GetDlgItem($dlg, 1152)
   if ($edit -eq [IntPtr]::Zero) { $edit = [CrUi]::FindChild([CrUi]::GetDlgItem($dlg, 1148), 'Edit', $null, 0) }
   if ($edit -eq [IntPtr]::Zero) { throw 'File name box not found in the save dialog.' }
   $null = [CrUi]::SendMessageW($edit, 0x000C, [IntPtr]0, $target)            # WM_SETTEXT
   $null = [CrUi]::PostMessage([CrUi]::GetDlgItem($dlg, 1), 0x00F5, [IntPtr]0, [IntPtr]0)  # BM_CLICK Save
 
-  # Answer "replace existing file?" prompts and wait until Composer is done writing.
+  # Answer Yes/No prompts and wait until Composer is done writing.
   $timeout = if ($A.timeout_s) { [int]$A.timeout_s } else { 600 }
-  $lastCount = -1; $stableSince = Get-Date
+  $last = $null; $stableSince = Get-Date; $finished = $false
+  $settle = if ($mode -eq 'view') { 2 } else { 3 }
   while (((Get-Date) - $start).TotalSeconds -lt $timeout) {
     foreach ($d in [CrUi]::ProcessDialogs($cpid)) {
       $yes = [CrUi]::GetDlgItem($d, 6)                                         # IDYES
       if ($yes -ne [IntPtr]::Zero -and $d -ne $dlg) { $null = [CrUi]::PostMessage($yes, 0x00F5, [IntPtr]0, [IntPtr]0) }
     }
-    $files = @(Get-ChildItem -LiteralPath $folder -Filter *.svg -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start.AddSeconds(-1) })
+    $files = @(Get-ChildItem -LiteralPath $staging -Filter *.svg -ErrorAction SilentlyContinue)
     $busy = $false
     try { $null = $app.GetActiveWorkShop() } catch { $busy = $true }
-    if ($files.Count -ne $lastCount) { $lastCount = $files.Count; $stableSince = Get-Date }
+    $now = ($files | ForEach-Object { "$($_.Name):$($_.Length)" }) -join '|'
+    if ($now -ne $last) { $last = $now; $stableSince = Get-Date }
     $dlgOpen = @([CrUi]::ProcessDialogs($cpid)).Count -gt 0
-    if (-not $busy -and -not $dlgOpen -and $files.Count -gt 0 -and ((Get-Date) - $stableSince).TotalSeconds -ge 3) { break }
-    if ($mode -eq 'view' -and $files.Count -ge 1 -and -not $dlgOpen -and ((Get-Date) - $stableSince).TotalSeconds -ge 2) { break }
+    if ($files.Count -gt 0 -and -not $dlgOpen -and ($mode -eq 'view' -or -not $busy) -and ((Get-Date) - $stableSince).TotalSeconds -ge $settle -and
+        @($files | Where-Object { -not (Test-CrSvgComplete $_.FullName) }).Count -eq 0) { $finished = $true; break }
     Start-Sleep -Milliseconds 500
   }
-  $files = @(Get-ChildItem -LiteralPath $folder -Filter *.svg -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start.AddSeconds(-1) } | Sort-Object Name)
+
+  $done = @(); $errs = @()
+  $files = @(Get-ChildItem -LiteralPath $staging -Filter *.svg -ErrorAction SilentlyContinue | Sort-Object Name)
+  if ($finished) {
+    foreach ($f in $files) {
+      try { Publish-CrFile $f.FullName (Join-Path $folder $f.Name); $done += $f.Name }
+      catch { $errs += "$($f.Name) could not be placed in the folder ($($_.Exception.GetBaseException().Message)); an existing file was left as it was, the new one is in $staging" }
+    }
+  } elseif ($files.Count -eq 0) { $errs += 'No SVG files were written (timed out or cancelled); existing files were left as they were.' }
+  else { $errs += "The export was not finished within $timeout s; existing files were left as they were. What Composer wrote so far is in $staging" }
+  try { [IO.Directory]::Delete($staging) } catch { }   # only succeeds when empty
   return [ordered]@{
-    ok = ($files.Count -gt 0); folder = $folder; mode = $mode; profile = $profileUsed
-    seconds = [math]::Round(((Get-Date) - $start).TotalSeconds, 1); count = $files.Count
-    files = @($files | ForEach-Object { $_.Name })
-    error = $(if ($files.Count -eq 0) { 'No SVG files were written (timed out or cancelled).' } else { $null })
+    ok = ($errs.Count -eq 0); folder = $folder; mode = $mode; profile = $profileUsed
+    seconds = [math]::Round(((Get-Date) - $start).TotalSeconds, 1); count = $done.Count
+    files = $done
+    error = $(if ($errs.Count) { $errs -join '; ' } else { $null })
   }
 }
